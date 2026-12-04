@@ -8,13 +8,12 @@ import java.util.Set;
 /**
  * 程序入口。
  *
- * 循环做四件事：
- *   1. 每 1 秒扫一次 Steam 的页面列表，找出商店/社区页面；
- *   2. 给每个页面建立（或复用）翻译会话；
- *   3. 会话内部：注入脚本 → 取待翻译文本 → 并发翻译 → 写回页面；
- *   4. 页面关掉就自动清理。
+ * 主循环只做两件事：
+ *   1. 每秒扫一次 Steam 的页面列表，给新出现的商店/社区页面开一个翻译会话；
+ *   2. 清理已经关掉的页面。
  *
- * 托盘菜单可以暂停 / 恢复 / 退出。
+ * 真正的翻译在各页面自己的线程里跑，所以新页面能立刻开始处理，
+ * 不会被正在翻译的其他页面拖住。
  */
 public class Main {
 
@@ -76,20 +75,24 @@ public class Main {
                         if (!t.translatable()) continue;
                         alive.add(t.id);
 
-                        Session s = sessions.get(t.id);
-                        if (s == null) {
-                            s = new Session(t);
+                        if (!sessions.containsKey(t.id)) {
+                            Session s = new Session(t, translator);
                             sessions.put(t.id, s);
-                        }
-                        try {
-                            s.tick(translator);
-                        } catch (Exception e) {
-                            sessions.remove(t.id);
-                            Log.debug("[页面] 断开: " + t.describe() + " (" + e.getMessage() + ")");
+                            s.start();
+                            Log.debug("[发现] " + t.describe());
                         }
                     }
 
-                    sessions.keySet().retainAll(alive);
+                    // 页面关掉就停掉它的线程
+                    for (String id : new HashSet<>(sessions.keySet())) {
+                        if (!alive.contains(id)) {
+                            Session s = sessions.remove(id);
+                            if (s != null) {
+                                s.stop();
+                                Log.debug("[关闭] " + id);
+                            }
+                        }
+                    }
                 }
 
                 if (now - lastStats > 30000) {
